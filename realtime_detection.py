@@ -1,6 +1,17 @@
+import argparse
+import json
+import os
+import queue
+import textwrap
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+
 import cv2
 import numpy as np
-import os
 
 # Paksa eksekusi di CPU dengan menonaktifkan GPU CUDA Visibility
 #os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
@@ -8,11 +19,15 @@ import os
 import mediapipe as mp
 import torch
 import torch.nn as nn
-from collections import deque
-import threading
-import time
 
-# Setup PyTorch 
+argument_parser = argparse.ArgumentParser(description="Deteksi BISINDO realtime dengan webcam lokal.")
+argument_parser.add_argument(
+    "--glass-url",
+    help="URL dasar T-Glass, misalnya http://192.168.1.50 (menggantikan TGLASS_URL).",
+)
+script_args, _ = argument_parser.parse_known_args()
+
+# Setup PyTorch
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Menjalankan model PyTorch menggunakan {device}.")
 
@@ -223,6 +238,10 @@ def extract_keypoints(results):
         return last_valid_keypoints
     return np.zeros(126, dtype=np.float32)
 
+
+def has_hands(results):
+    return bool(results and getattr(results, "hand_landmarks", None))
+
 # 6. Program Utama Deteksi Real-time
 SEQ_LEN = 90
 sequence = deque(maxlen=SEQ_LEN)        # Buffer untuk menyimpan 90 frame terakhir
@@ -230,6 +249,9 @@ threshold = 0.6                          # Confidence Threshold
 predicted_action = "-"
 predicted_confidence = 0.0
 predictions_history = deque(maxlen=5)    # Histori untuk stabilisasi prediksi
+recognized_text = ""
+last_committed_action = None
+empty_hand_frames = 0
 frame_counter = 0
 prediction_thread = None
 pred_lock = threading.Lock()
@@ -282,6 +304,162 @@ def predict_action(input_data):
         predicted_action = stable_pred
 
 
+def append_label_to_text(label):
+    global recognized_text
+
+    label = str(label).strip()
+    if not label:
+        return
+    if len(label) == 1 and label.isalpha():
+        recognized_text += label.upper()
+    else:
+        if recognized_text and not recognized_text.endswith(" "):
+            recognized_text += " "
+        recognized_text += label + " "
+
+
+def draw_text_panel(image, text):
+    h, w = image.shape[:2]
+    panel_top = max(60, h - 105)
+    overlay = image.copy()
+    cv2.rectangle(overlay, (0, panel_top), (w, h - 24), (0, 0, 0), -1)
+    cv2.addWeighted(overlay, 0.65, image, 0.35, 0, image)
+    cv2.putText(
+        image, "Teks:", (10, panel_top + 20),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1, cv2.LINE_AA
+    )
+
+    display_text = text.rstrip() or "(belum ada teks)"
+    line_width = max(16, int((w - 20) / 11))
+    lines = textwrap.wrap(display_text, width=line_width) or [display_text]
+    for index, line in enumerate(lines[-2:]):
+        cv2.putText(
+            image, line, (10, panel_top + 49 + index * 22),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 1, cv2.LINE_AA
+        )
+
+
+class TGlassTextSender:
+    def __init__(self, base_url):
+        parsed_url = urllib.parse.urlsplit(base_url)
+        if (
+            parsed_url.scheme not in ("http", "https")
+            or not parsed_url.netloc
+            or parsed_url.path not in ("", "/")
+            or parsed_url.username
+            or parsed_url.password
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise ValueError(
+                "TGLASS_URL harus berupa URL dasar HTTP(S) tanpa path, kredensial, query, atau fragment."
+            )
+
+        self.base_url = base_url.rstrip("/")
+        self.pending_text = queue.Queue(maxsize=1)
+        self.worker = threading.Thread(target=self._send_loop, daemon=True)
+        self.worker.start()
+        self._check_health()
+
+    def _check_health(self):
+        request = urllib.request.Request(
+            f"{self.base_url}/health",
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=1.5) as response:
+                health = json.loads(response.read().decode("utf-8"))
+                if (
+                    response.status != 200
+                    or not isinstance(health, dict)
+                    or health.get("status") != "ok"
+                ):
+                    print(f"[T-Glass] Health check gagal: respons tidak valid ({health}).")
+                    return
+                print(f"[T-Glass] Terhubung: {self.base_url}")
+        except (
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            ValueError,
+            json.JSONDecodeError,
+        ) as error:
+            print(f"[T-Glass] Health check gagal; deteksi lokal tetap berjalan: {error}")
+
+    def send_text(self, text):
+        if len(text.encode("utf-8")) > 400:
+            print("[T-Glass] Teks tidak dikirim: batas firmware adalah 400 byte.")
+            return
+
+        try:
+            self.pending_text.put_nowait(text)
+        except queue.Full:
+            try:
+                self.pending_text.get_nowait()
+                self.pending_text.task_done()
+            except queue.Empty:
+                pass
+            try:
+                self.pending_text.put_nowait(text)
+            except queue.Full:
+                print("[T-Glass] Antrean penuh; update teks terbaru tidak terkirim.")
+
+    def _send_loop(self):
+        while True:
+            text = self.pending_text.get()
+            try:
+                payload = json.dumps({"text": text}, ensure_ascii=False).encode("utf-8")
+                request = urllib.request.Request(
+                    f"{self.base_url}/text",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=1.5) as response:
+                    result = json.loads(response.read().decode("utf-8"))
+                    if (
+                        response.status != 200
+                        or not isinstance(result, dict)
+                        or result.get("status") != "ok"
+                    ):
+                        print(f"[T-Glass] Gagal mengirim teks: respons tidak valid ({result}).")
+                    else:
+                        print("[T-Glass] Teks terbaru terkirim.")
+            except urllib.error.HTTPError as error:
+                response_body = error.read().decode("utf-8", errors="replace")
+                print(f"[T-Glass] HTTP {error.code} saat mengirim teks: {response_body}")
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as error:
+                print(f"[T-Glass] Gagal mengirim teks; deteksi lokal tetap berjalan: {error}")
+            finally:
+                self.pending_text.task_done()
+
+
+glass_url = (
+    script_args.glass_url
+    if script_args.glass_url is not None
+    else os.getenv("TGLASS_URL", "")
+).strip()
+glass_sender = None
+if glass_url:
+    try:
+        glass_sender = TGlassTextSender(glass_url)
+    except ValueError as error:
+        print(f"[T-Glass] Konfigurasi tidak valid; deteksi lokal tetap berjalan: {error}")
+
+
+def send_recognized_text():
+    if glass_sender is not None:
+        glass_sender.send_text(recognized_text)
+
+
 def put_text_with_bg(img, text, org, font_scale=0.7, color=(255, 255, 255),
                     bg=(0, 0, 0), thickness=2, pad=6):
     """Helper menggambar teks dengan background gelap agar mudah dibaca."""
@@ -314,6 +492,13 @@ with HandLandmarker.create_from_options(options) as landmarker:
 
         # Ekstraksi keypoints dari frame asli untuk model
         keypoints = extract_keypoints(results)
+        hand_present = has_hands(results)
+        if hand_present:
+            empty_hand_frames = 0
+        else:
+            empty_hand_frames += 1
+            if empty_hand_frames == 8:
+                last_committed_action = None
 
         # Buat frame display dengan mirror agar terasa natural seperti cermin
         frame = cv2.flip(frame, 1)
@@ -341,6 +526,15 @@ with HandLandmarker.create_from_options(options) as landmarker:
             cur_conf = predicted_confidence
         cv2.putText(frame, f'Deteksi: {cur_action}  ({cur_conf*100:.1f}%)',
                     (10, 33), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+        if (
+            hand_present
+            and cur_action != "-"
+            and cur_conf > threshold
+            and cur_action != last_committed_action
+        ):
+            append_label_to_text(cur_action)
+            last_committed_action = cur_action
+            send_recognized_text()
 
         # FPS counter
         fps_counter += 1
@@ -359,15 +553,33 @@ with HandLandmarker.create_from_options(options) as landmarker:
                       (bar_x + int(bar_w * fill_ratio), 38),
                       (0, 200, 0) if fill_ratio >= 1 else (0, 165, 255), -1)
 
-        # Petunjuk tombol
-        cv2.putText(frame, "[Q] Keluar",
-                    (10, h - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    (200, 200, 200), 1, cv2.LINE_AA)
+        draw_text_panel(frame, recognized_text)
+        cv2.putText(
+            frame,
+            "[Q] Keluar  [SPACE] Spasi  [BACKSPACE] Hapus  [C] Reset",
+            (10, h - 7),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.4,
+            (210, 210, 210),
+            1,
+            cv2.LINE_AA,
+        )
 
         cv2.imshow('Deteksi BISINDO Realtime', frame)
 
-        if cv2.waitKey(1) & 0xFF == ord('q'):
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q'):
             break
+        old_text = recognized_text
+        if key == 32:
+            if recognized_text and not recognized_text.endswith(" "):
+                recognized_text += " "
+        elif key in (8, 127):
+            recognized_text = recognized_text.rstrip()[:-1]
+        elif key in (ord('c'), ord('C')):
+            recognized_text = ""
+        if recognized_text != old_text:
+            send_recognized_text()
 
 cap.release()
 cv2.destroyAllWindows()

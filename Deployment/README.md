@@ -100,6 +100,27 @@ python Deployment/realtime_detection_docker.py --video rekaman.mp4 --show
 
 Video diproses dengan pipeline yang sama (landmark + sliding window + model) dan hasil teks dicetak di akhir, sehingga bisa dipakai memastikan output sesuai gerakan sebelum menguji webcam.
 
+## Uji webcam laptop ke LilyGO T-Glass V2 (tanpa Cloud)
+
+`realtime_detection.py` menjalankan MediaPipe dan checkpoint PyTorch secara lokal di laptop. Untuk mengirim teks ke T-Glass, flash firmware `firmware/TGlass_BISINDO_test2/TGlass_BISINDO_test2.ino`, lalu hubungkan laptop dan kacamata ke jaringan Wi-Fi/hotspot yang sama. Pastikan hotspot mengizinkan komunikasi antarperangkat.
+
+Ambil alamat IP yang dicetak firmware di Serial Monitor, lalu jalankan dari PowerShell:
+
+```powershell
+$env:TGLASS_URL = "http://192.168.1.50"
+python realtime_detection.py
+```
+
+Atau berikan URL langsung tanpa mengubah environment variable:
+
+```powershell
+python realtime_detection.py --glass-url http://192.168.1.50
+```
+
+Saat URL dikonfigurasi, script mengecek `GET /health` saat startup dan mengirim seluruh teks terbaru ke `POST /text` hanya ketika teks berubah. Pengiriman berjalan di satu worker background; jika koneksi gagal, status/error dicetak dan deteksi lokal tetap berjalan. Firmware menerima teks hingga 400 byte. Jika `TGLASS_URL` dan `--glass-url` tidak digunakan, script hanya menjalankan deteksi lokal seperti biasa.
+
+Gunakan `SPACE` untuk spasi, `BACKSPACE` untuk menghapus karakter terakhir, `C` untuk mengosongkan teks, dan `Q` untuk keluar.
+
 ## Cloud Run GCP
 
 Kedua container bisa dipakai di Cloud Run karena masing-masing sudah expose FastAPI di port `8080`.

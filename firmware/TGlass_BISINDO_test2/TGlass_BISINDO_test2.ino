@@ -365,6 +365,17 @@ static void handleText() {
   }
 
   signText = text;
+  const bool speechInProgress = speechActive || uploading;
+  if (mode != MODE_SIGN) {
+    mode = MODE_SIGN;
+    // Jangan reset VAD atau mengosongkan buffer: STT yang sedang berjalan
+    // harus tetap selesai walaupun tampilan berpindah ke ISYARAT.
+    showNotice(speechInProgress ? "ISYARAT (STT lanjut)" : "Mode ISYARAT");
+    Serial.printf("[Mode] SUARA -> ISYARAT (teks /text; STT %s)\n",
+                  speechInProgress ? "tetap berjalan" : "tidak aktif");
+  } else {
+    showNotice("Teks ISYARAT diterima");
+  }
   Serial.printf("[ISYARAT] %s\n", signText.length() ? signText.c_str() : "(kosong)");
   uiDirty = true;
   server.send(200, "application/json", "{\"status\":\"ok\"}");
@@ -693,37 +704,43 @@ static void clearCurrentText() {
 void button_event_callback(ButtonState state) {
   switch (state) {
     case BTN_PRESSED_EVENT:
-      Serial.println("[Tombol] pressed");
+      Serial.println("[Tombol] EVENT tekan");
       break;
     case BTN_RELEASED_EVENT:
-      Serial.println("[Tombol] released");
+      Serial.println("[Tombol] EVENT lepas");
       break;
     case BTN_CLICK_EVENT:
+      Serial.println("[Tombol] EVENT klik");
       setMode(mode == MODE_SIGN ? MODE_SPEECH : MODE_SIGN);
-      Serial.printf("[Tombol] Mode %s\n",
+      Serial.printf("[Mode] Tombol -> %s\n",
                     mode == MODE_SIGN ? "ISYARAT" : "SUARA");
       break;
     case BTN_DOUBLE_CLICK_EVENT:
+      Serial.println("[Tombol] EVENT klik dua kali");
       clearCurrentText();
-      Serial.println("[Tombol] Teks mode aktif dihapus.");
       break;
     case BTN_LONG_PRESSED_EVENT:
+      Serial.println("[Tombol] EVENT tekan lama");
       if (timerActive(statusOverlayUntil)) {
         statusOverlayUntil = 0;
+        Serial.println("[Status] Overlay ditutup");
       } else {
         statusOverlayUntil = millis() + STATUS_OVERLAY_MS;
+        Serial.println("[Status] Overlay ditampilkan");
       }
       uiDirty = true;
-      Serial.println("[Tombol] Status ditampilkan/disembunyikan.");
       break;
     case BTN_TRIPLE_CLICK_EVENT:
+      Serial.println("[Tombol] EVENT klik tiga kali");
       showNotice("Menyambung ulang Wi-Fi");
       WiFi.disconnect();
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
       lastWiFiAttemptMs = millis();
-      Serial.println("[Tombol] Memulai ulang koneksi Wi-Fi.");
+      Serial.println("[Wi-Fi] Reconnect dimulai dari tombol");
       break;
     default:
+      Serial.printf("[Tombol] EVENT tidak dikenal: %d\n",
+                    static_cast<int>(state));
       break;
   }
 }
@@ -794,7 +811,7 @@ void loop() {
     uiDirty = true;
   }
 
-  if (mode == MODE_SPEECH && micReady) {
+  if (micReady && (mode == MODE_SPEECH || speechActive || uploading)) {
     serviceSpeech();
   } else {
     delay(5);
