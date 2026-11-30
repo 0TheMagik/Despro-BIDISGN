@@ -1,0 +1,17 @@
+A	Bridge/__init__.py
+A	Bridge/app.py
+A	Bridge/config.py
+A	Bridge/pipeline.py
+A	Bridge/upstream.py
+A	Camera/CameraWebServer/CameraWebServer.ino
+A	Camera/CameraWebServer/app_httpd.cpp
+A	Camera/CameraWebServer/board_config.h
+A	Camera/CameraWebServer/camera_index.h
+A	Camera/CameraWebServer/camera_pins.h
+A	Camera/CameraWebServer/ci.yml
+A	Camera/CameraWebServer/partitions.csv
+A	ESP32_CAMERA.md
+A	WebClient/README.md
+A	WebClient/app.js
+A	WebClient/index.html
+A	WebClient/styles.css
