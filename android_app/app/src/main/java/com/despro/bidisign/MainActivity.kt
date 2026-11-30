@@ -123,7 +123,7 @@ class MainActivity : Activity() {
     private fun input(label: String, hint: String) = EditText(this).apply {
         this.hint = hint
         contentDescription = label
-        singleLine = true
+        setSingleLine(true)
         setTextSize(14f)
     }
 

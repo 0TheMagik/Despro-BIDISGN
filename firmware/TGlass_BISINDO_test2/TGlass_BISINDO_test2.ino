@@ -32,8 +32,8 @@
 #include <cstring>
 
 // Configure the hotspot and the PC running Deployment/glass_bridge.py.
-static const char *WIFI_SSID = "Topbgtdeh";
-static const char *WIFI_PASSWORD = "W1f1mama";
+static const char *WIFI_SSID = "ETERNITY";
+static const char *WIFI_PASSWORD = "987654321";
 static const char *SPEECH_BRIDGE_URL = "http://192.168.1.100:8765";
 static const char *SPEECH_LANGUAGE = "id-ID";
 
